@@ -16,10 +16,14 @@ h1 { font-size: 1.5rem; margin: 18px 0 4px; color: var(--accent); }
 .controls { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 12px 0; }
 .row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 6px 0; }
 select { max-width: 100%; }
+.wide { display: flex; gap: 8px; align-items: center; width: 100%; }
+.wide select { flex: 1; min-width: 0; width: 100%; }
 button, select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
                  border-radius: 8px; padding: 6px 10px; cursor: pointer; }
 #geo { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
-.kind[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.tab { font-weight: 600; }
+.tab[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 label { font-size: .92rem; }
 .check { display: inline-flex; gap: 6px; align-items: center; }
 .store { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 10px 0; }

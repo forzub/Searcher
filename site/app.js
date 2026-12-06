@@ -8,11 +8,6 @@ const CHAINS = {
   winetime: "WineTime", okwine: "OKWINE", alcohub: "AlcoHub",
 };
 
-const KINDS = [
-  ["", "усі"], ["classic", "класичний"], ["mango", "манго"], ["watermelon", "кавун"],
-  ["duo", "Duo 60г"], ["king", "King 60г"],
-];
-
 // City centres used when the user picks a city instead of sharing their location.
 const CITIES = {
   "Київ": [50.4501, 30.5234], "Львів": [49.8397, 24.0297], "Одеса": [46.4825, 30.7233],
@@ -28,15 +23,16 @@ const CITIES = {
 
 const FLAG_TEXT = {
   suspicious_discount: "Дуже велика знижка: перевірте ціну на сайті перед поїздкою",
-  inflated_old_price: "Сумнівна знижка: «стара» ціна вища за звичайну ціну в інших мережах",
-  cheaper_than_market: "Дешевше за звичайну ціну в інших мережах, хоча акцію не заявлено",
+  inflated_old_price: "Сумнівна знижка: «стара» ціна вища за звичайну ціну цього товару в інших мережах",
+  cheaper_than_market: "Дешевше за звичайну ціну в інших мережах, хоча акцію не заявлено: перевірте перед поїздкою",
   bad_promo_date: "Не вдалося прочитати дату закінчення акції",
 };
+const UNIT = { kg: "кг", l: "л" };
 
 const PAGE = 40;
 const $ = (id) => document.getElementById(id);
 const state = {
-  data: null, here: null, hereLabel: "", kind: "", shown: PAGE,
+  products: [], product: null, data: null, cache: {}, here: null, hereLabel: "", shown: PAGE,
 };
 
 function esc(s) {
@@ -62,6 +58,17 @@ function km(a, b) {
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 
+// The data file stores item fields once ("items") and store ids once ("store_ids").
+function unpack(doc) {
+  if (!doc.items) return doc;
+  doc.offers = doc.offers.map((p) => ({
+    price: 0, old_price: null, promo_until: null, in_stock: false, stock: null, discount: 0,
+    flags: [], stale: false, checked_at: doc.generated_at, unit_price: null,
+    ...doc.items[p.i], store: doc.store_ids[p.s], ...p,
+  }));
+  return doc;
+}
+
 function setHere(coords, label) {
   state.here = coords;
   state.hereLabel = label;
@@ -72,6 +79,7 @@ function setHere(coords, label) {
 
 function renderFreshness() {
   const d = state.data;
+  if (!d) return;
   const names = { silpo: "Сільпо", zakaz: "zakaz.ua", atb: "АТБ" };
   const parts = Object.entries(d.sources).map(([k, s]) =>
     `${names[k] || k}: ${s.ok ? "оновлено" : "не відповів, дані від " + ago(s.checked_at)}`);
@@ -85,13 +93,14 @@ function renderFreshness() {
 }
 
 function filtered() {
-  const { data, here, kind } = state;
+  const { data, here } = state;
+  const kind = $("kind").value;
   const onlyDeals = $("onlyDeals").checked, showOut = $("showOut").checked;
   const radius = Number($("radius").value);
   const byStore = new Map();
   for (const o of data.offers) {
     if (o.status === "invalid") continue;
-    if (kind && !o.kind.startsWith(kind + "-")) continue;
+    if (kind && o.kind !== kind) continue;
     if (o.status === "out_of_stock" && !showOut) continue;
     if (onlyDeals && !(o.discount > 0 || o.flags.includes("cheaper_than_market"))) continue;
     const st = data.stores[o.store];
@@ -101,16 +110,17 @@ function filtered() {
       dist = km(here, [st.lat, st.lng]);
       if (radius && dist > radius) continue;
     }
-    // Online-only prices (no address) are shown only without a location filter or as a fallback.
+    // Online-only prices (no address) are shown only without a radius.
     if (here && st.lat == null && radius) continue;
     if (!byStore.has(o.store)) byStore.set(o.store, { id: o.store, st, dist, items: [] });
     byStore.get(o.store).items.push(o);
   }
+  const cost = (o) => o.unit_price ?? o.price;
   const groups = [...byStore.values()];
   for (const g of groups) {
-    g.items.sort((a, b) => (a.status === "out_of_stock") - (b.status === "out_of_stock") || a.price - b.price);
+    g.items.sort((a, b) => (a.status === "out_of_stock") - (b.status === "out_of_stock") || cost(a) - cost(b));
     const live = g.items.filter((o) => o.status !== "out_of_stock");
-    g.best = Math.min(...(live.length ? live : g.items).map((o) => o.price));
+    g.best = Math.min(...(live.length ? live : g.items).map(cost));
     g.disc = Math.max(...g.items.map((o) => o.discount));
   }
   const sort = $("sort").value;
@@ -130,6 +140,7 @@ function itemHtml(o, st) {
   if (o.status === "out_of_stock") meta.push(`<span class="no">немає в наявності${where}</span>`);
   else if (o.stock != null) meta.push(`<span class="ok">в наявності${where}: ${esc(o.stock)} шт</span>`);
   else meta.push(`<span class="ok">в наявності${where}</span>`);
+  if (o.unit_price && state.data.unit) meta.push(`${money(o.unit_price)}/${UNIT[state.data.unit]}`);
   if (o.promo_until) meta.push(`акція до ${dateUa(o.promo_until)}`);
   if (!o.old_price && o.market_price && o.price < o.market_price) meta.push(`звичайна ціна в мережах ≈ ${money(o.market_price)}`);
   meta.push(o.stale ? `<span class="no">не підтверджено, дані від ${ago(o.checked_at)}</span>` : `перевірено ${ago(o.checked_at)}`);
@@ -149,9 +160,7 @@ function render() {
   const groups = filtered();
   const items = groups.reduce((n, g) => n + g.items.length, 0);
   $("loc").textContent = state.here ? `Шукаємо біля: ${state.hereLabel}` : "Місце не вибрано: показано всю Україну.";
-  $("summary").textContent = groups.length
-    ? `Знайдено ${items} пропозицій у ${groups.length} магазинах.`
-    : "";
+  $("summary").textContent = groups.length ? `Знайдено ${items} пропозицій у ${groups.length} магазинах.` : "";
   const html = groups.slice(0, state.shown).map((g) => {
     const st = g.st;
     const route = st.lat != null ? `<a href="https://www.google.com/maps/search/?api=1&query=${st.lat},${st.lng}" target="_blank" rel="noopener">на карті</a>` : "";
@@ -164,21 +173,50 @@ function render() {
       ${g.items.map((o) => itemHtml(o, st)).join("")}
     </article>`;
   }).join("");
-  $("list").innerHTML = html || `<p class="empty">Нічого не знайдено. Спробуйте збільшити радіус або вимкнути «тільки знижки».</p>`;
+  $("list").innerHTML = html || `<p class="empty">Нічого не знайдено. Спробуйте збільшити радіус, вибрати інший вид товару або вимкнути «тільки знижки».</p>`;
   $("more").hidden = groups.length <= state.shown;
 }
 
+function fillKinds() {
+  const kinds = new Map();
+  for (const o of state.data.offers) {
+    if (o.status === "invalid") continue;
+    const k = kinds.get(o.kind) || { label: o.kind_label, deals: 0 };
+    if (o.status === "deal") k.deals++;
+    kinds.set(o.kind, k);
+  }
+  const opts = [...kinds].sort((a, b) => a[1].label.localeCompare(b[1].label, "uk"));
+  $("kind").innerHTML = `<option value="">усі види та фасовки</option>` + opts.map(([k, v]) =>
+    `<option value="${esc(k)}">${esc(v.label)}${v.deals ? ` — зі знижкою: ${v.deals}` : ""}</option>`).join("");
+}
+
+async function selectProduct(id) {
+  state.product = id;
+  state.shown = PAGE;
+  localStorage.setItem("product", id);
+  const url = new URL(location.href);
+  url.searchParams.set("p", id);
+  history.replaceState(null, "", url);
+  document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-pressed", b.dataset.id === id));
+  $("list").innerHTML = `<p class="empty">Завантаження…</p>`;
+  try {
+    if (!state.cache[id]) {
+      const r = await fetch(`data/${id}.json`, { cache: "no-cache" });
+      if (!r.ok) throw new Error(r.status);
+      state.cache[id] = unpack(await r.json());
+    }
+  } catch (e) {
+    $("list").innerHTML = `<p class="empty">Не вдалося завантажити дані. Спробуйте оновити сторінку пізніше.</p>`;
+    return;
+  }
+  if (state.product !== id) return;  // another tab was clicked meanwhile
+  state.data = state.cache[id];
+  fillKinds();
+  renderFreshness();
+  render();
+}
+
 function initControls() {
-  $("kinds").innerHTML = KINDS.map(([k, label]) =>
-    `<button type="button" class="kind" data-kind="${k}" aria-pressed="${k === state.kind}">${label}</button>`).join("");
-  $("kinds").addEventListener("click", (e) => {
-    const b = e.target.closest(".kind");
-    if (!b) return;
-    state.kind = b.dataset.kind;
-    state.shown = PAGE;
-    document.querySelectorAll(".kind").forEach((x) => x.setAttribute("aria-pressed", x === b));
-    render();
-  });
   $("city").innerHTML += Object.keys(CITIES).map((c) => `<option>${c}</option>`).join("");
   $("city").addEventListener("change", (e) => {
     const c = e.target.value;
@@ -194,10 +232,14 @@ function initControls() {
       () => { $("loc").textContent = "Не вдалося визначити місце. Дозвольте доступ до геолокації або виберіть місто."; },
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 });
   });
-  for (const id of ["radius", "onlyDeals", "showOut", "sort"]) {
+  for (const id of ["radius", "onlyDeals", "showOut", "sort", "kind"]) {
     $(id).addEventListener("change", () => { state.shown = PAGE; render(); });
   }
   $("more").addEventListener("click", () => { state.shown += PAGE; render(); });
+  $("tabs").addEventListener("click", (e) => {
+    const b = e.target.closest(".tab");
+    if (b && b.dataset.id !== state.product) selectProduct(b.dataset.id);
+  });
 
   const urlCity = new URLSearchParams(location.search).get("city");
   const saved = CITIES[urlCity] ? { coords: CITIES[urlCity], label: urlCity }
@@ -212,15 +254,18 @@ function initControls() {
 async function load() {
   initControls();
   try {
-    const r = await fetch("data/offers.json", { cache: "no-cache" });
+    const r = await fetch("data/index.json", { cache: "no-cache" });
     if (!r.ok) throw new Error(r.status);
-    state.data = await r.json();
+    state.products = (await r.json()).products;
   } catch (e) {
     $("fresh").textContent = "Не вдалося завантажити дані. Спробуйте оновити сторінку пізніше.";
     return;
   }
-  renderFreshness();
-  render();
+  $("tabs").innerHTML = state.products.map((p) =>
+    `<button type="button" class="tab" data-id="${esc(p.id)}" aria-pressed="false">${esc(p.name)}</button>`).join("");
+  const ids = state.products.map((p) => p.id);
+  const want = new URLSearchParams(location.search).get("p") || localStorage.getItem("product");
+  await selectProduct(ids.includes(want) ? want : ids[0]);
   setInterval(renderFreshness, 60000);
 }
 
