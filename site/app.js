@@ -122,12 +122,14 @@ function filtered() {
   return groups.sort(cmp);
 }
 
-function itemHtml(o) {
+function itemHtml(o, st) {
   const cls = ["item", o.discount > 0 ? "deal" : "", o.status === "out_of_stock" ? "out" : ""].join(" ");
   const meta = [];
-  if (o.status === "out_of_stock") meta.push(`<span class="no">немає в наявності</span>`);
-  else if (o.stock != null) meta.push(`<span class="ok">в наявності: ${esc(o.stock)} шт</span>`);
-  else meta.push(`<span class="ok">в наявності</span>`);
+  // Stock is per physical store: on the shelf and for pickup, not for parcel delivery.
+  const where = st.lat != null ? " у цьому магазині" : " на сайті мережі";
+  if (o.status === "out_of_stock") meta.push(`<span class="no">немає в наявності${where}</span>`);
+  else if (o.stock != null) meta.push(`<span class="ok">в наявності${where}: ${esc(o.stock)} шт</span>`);
+  else meta.push(`<span class="ok">в наявності${where}</span>`);
   if (o.promo_until) meta.push(`акція до ${dateUa(o.promo_until)}`);
   if (!o.old_price && o.market_price && o.price < o.market_price) meta.push(`звичайна ціна в мережах ≈ ${money(o.market_price)}`);
   meta.push(o.stale ? `<span class="no">не підтверджено, дані від ${ago(o.checked_at)}</span>` : `перевірено ${ago(o.checked_at)}`);
@@ -159,7 +161,7 @@ function render() {
           <div class="addr">${esc([st.city, st.address].filter(Boolean).join(", ") || st.name)}</div></div>
         <div>${g.dist != null ? `<span class="dist">${g.dist < 1 ? Math.round(g.dist * 1000) + " м" : g.dist.toFixed(1).replace(".", ",") + " км"}</span> ` : ""}${route}</div>
       </div>
-      ${g.items.map(itemHtml).join("")}
+      ${g.items.map((o) => itemHtml(o, st)).join("")}
     </article>`;
   }).join("");
   $("list").innerHTML = html || `<p class="empty">Нічого не знайдено. Спробуйте збільшити радіус або вимкнути «тільки знижки».</p>`;
