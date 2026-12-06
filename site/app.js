@@ -82,7 +82,8 @@ function renderFreshness() {
   if (!d) return;
   const names = { silpo: "Сільпо", zakaz: "zakaz.ua", atb: "АТБ" };
   const parts = Object.entries(d.sources).map(([k, s]) =>
-    `${names[k] || k}: ${s.ok ? "оновлено" : "не відповів, дані від " + ago(s.checked_at)}`);
+    `${names[k] || k}: ${!s.ok ? "не відповів, дані від " + ago(s.checked_at)
+      : s.stores_not_answered ? `оновлено, крім ${s.stores_not_answered} магазинів` : "оновлено"}`);
   $("fresh").textContent = `Перевірка: ${ago(d.generated_at)}. ${parts.join(" · ")}`;
   const hours = (Date.now() - new Date(d.generated_at)) / 3.6e6;
   const warn = [];

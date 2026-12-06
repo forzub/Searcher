@@ -51,14 +51,26 @@ def log(*a):
 
 def fetch(url: str, retries: int = 2) -> bytes:
     last = None
-    for attempt in range(retries + 1):
+    attempt = 0
+    while True:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "uk"})
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 return r.read()
         except Exception as e:  # noqa: BLE001
             last = e
-            time.sleep(1.5 * (attempt + 1))
+            limited = getattr(e, "code", None) == 429
+            # "Too many requests": back off longer and try more times than for other errors.
+            if attempt >= (retries + 3 if limited else retries):
+                break
+            wait = 1.5 * (attempt + 1)
+            if limited:
+                try:
+                    wait = max(float(e.headers.get("Retry-After") or 0), 5.0 * (attempt + 1))
+                except (TypeError, ValueError):
+                    wait = 5.0 * (attempt + 1)
+            time.sleep(min(wait, 60))
+            attempt += 1
     raise RuntimeError(f"{url}: {last}")
 
 
@@ -70,18 +82,19 @@ def matching(title: str, products: dict) -> list[str]:
     return [pid for pid, p in products.items() if p["match"](title)]
 
 
-def run_parallel(jobs, fn):
-    """Runs fn(job) for every job; yields (job, result) and counts failures."""
-    errors = 0
-    with cf.ThreadPoolExecutor(WORKERS) as ex:
+def run_parallel(jobs, fn, workers=WORKERS):
+    """Runs fn(job) for every job; yields (job, result). Failed jobs end up in
+    run_parallel.failed (read it after the loop)."""
+    failed = []
+    with cf.ThreadPoolExecutor(workers) as ex:
         futs = {ex.submit(fn, j): j for j in jobs}
         for f in cf.as_completed(futs):
             try:
                 yield futs[f], f.result()
             except Exception as e:  # noqa: BLE001
-                errors += 1
+                failed.append(futs[f])
                 log("  request failed:", e)
-    run_parallel.errors = errors
+    run_parallel.failed = failed
 
 
 # ---------------------------------------------------------------- sources
@@ -98,7 +111,8 @@ def src_zakaz(products):
         return fetch_json(f"https://stores-api.zakaz.ua/stores/{s['id']}/products/search/"
                           f"?q={urllib.parse.quote(q)}&per_page=100")
 
-    for (s, _), data in run_parallel(jobs, one):
+    # zakaz.ua answers 429 to many parallel requests from one address: keep it gentle.
+    for (s, _), data in run_parallel(jobs, one, workers=3):
         sid = "z:" + s["id"]
         for p in data.get("results", []):
             for pid in matching(p.get("title", ""), products):
@@ -123,10 +137,11 @@ def src_zakaz(products):
                         "address": " ".join(x for x in [a.get("street"), a.get("building")] if x),
                         "lat": c.get("lat"), "lng": c.get("lng"),
                     }
-    errors = run_parallel.errors
-    if errors == len(jobs):
+    failed = run_parallel.failed
+    if len(failed) == len(jobs):
         raise RuntimeError("all zakaz.ua requests failed")
-    return offers, store_out, {"stores_checked": len(stores), "request_errors": errors}
+    return offers, store_out, {"stores_checked": len(stores), "request_errors": len(failed),
+                               "failed_stores": sorted({"z:" + s["id"] for s, _ in failed})}
 
 
 def src_silpo(products):
@@ -168,11 +183,12 @@ def src_silpo(products):
                         "lat": float(b["latitude"]) if b.get("latitude") else None,
                         "lng": float(b["longitude"]) if b.get("longitude") else None,
                     }
-    errors = run_parallel.errors
-    if errors == len(jobs):
+    failed = run_parallel.failed
+    if len(failed) == len(jobs):
         raise RuntimeError("all Silpo requests failed")
     silpo_promo_dates(offers)
-    return offers, store_out, {"stores_checked": len(branches), "request_errors": errors}
+    return offers, store_out, {"stores_checked": len(branches), "request_errors": len(failed),
+                               "failed_stores": sorted({"s:" + b["branchId"] for b, _ in failed})}
 
 
 def silpo_promo_dates(offers):
@@ -376,6 +392,24 @@ def main():
     now_iso = NOW.isoformat(timespec="seconds")
 
     offers, stores, status = [], {}, {}
+
+    def keep_stale(name, store_ids=None):
+        """Keep the last confirmed offers of a source (or of some of its stores) that did
+        not answer this time, for a while, marked stale."""
+        have = {(o["product"], offer_key(o)) for o in offers}
+        kept = 0
+        for pid, pdata in prev.items():
+            for x in pdata.get("offers", []):
+                if x.get("source") != name or (store_ids is not None and x["store"] not in store_ids):
+                    continue
+                if (pid, offer_key(x)) in have or NOW - datetime.fromisoformat(x["checked_at"]) >= STALE_KEEP:
+                    continue
+                offers.append({**x, "stale": True, "product": pid})
+                kept += 1
+                if x["store"] in pdata.get("stores", {}):
+                    stores.setdefault(x["store"], pdata["stores"][x["store"]])
+        return kept
+
     for name, fn in SOURCES.items():
         if args.only and name not in args.only:
             continue
@@ -387,21 +421,18 @@ def main():
                 x["stale"] = False
             offers += o
             stores.update(s)
-            status[name] = {"ok": True, "checked_at": now_iso, "seconds": round(time.time() - t0, 1), **info}
-            log(f"{name}: {len(o)} offers in {len({x['store'] for x in o})} stores, {time.time() - t0:.0f}s")
+            failed_stores = set(info.pop("failed_stores", []))
+            kept = keep_stale(name, failed_stores) if failed_stores else 0
+            status[name] = {"ok": True, "checked_at": now_iso, "seconds": round(time.time() - t0, 1),
+                            "stores_not_answered": len(failed_stores), **info}
+            log(f"{name}: {len(o)} offers in {len({x['store'] for x in o})} stores, {time.time() - t0:.0f}s"
+                + (f"; {len(failed_stores)} stores did not answer, kept {kept} earlier offers as stale"
+                   if failed_stores else ""))
         except Exception as e:  # noqa: BLE001
             log(f"{name}: FAILED {e}")
-            status[name] = {"ok": False, "error": str(e)[:300], "checked_at": None}
-            # Keep the last confirmed data of a failed source for a while, marked stale.
-            for pid, pdata in prev.items():
-                ps = (pdata.get("sources") or {}).get(name) or {}
-                status[name]["checked_at"] = status[name]["checked_at"] or ps.get("checked_at")
-                for x in pdata.get("offers", []):
-                    if x.get("source") == name and NOW - datetime.fromisoformat(x["checked_at"]) < STALE_KEEP:
-                        x = {**x, "stale": True, "product": pid}
-                        offers.append(x)
-                        if x["store"] in pdata.get("stores", {}):
-                            stores[x["store"]] = pdata["stores"][x["store"]]
+            checked = [((p.get("sources") or {}).get(name) or {}).get("checked_at") for p in prev.values()]
+            status[name] = {"ok": False, "error": str(e)[:300], "checked_at": max(filter(None, checked), default=None)}
+            keep_stale(name)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     index = []
