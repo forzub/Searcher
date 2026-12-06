@@ -1,0 +1,225 @@
+"use strict";
+
+const CHAINS = {
+  silpo: "Сільпо", atb: "АТБ", novus: "Novus", metro: "METRO", auchan: "Auchan",
+  tavriav: "Таврія В", megamarket: "MegaMarket", ekomarket: "ЕКО маркет", ultramarket: "Ultramarket",
+  zaraz: "Zaraz", torba: "Torba", cosmos: "Космос", vostorg: "Восторг", kharkiv: "Харків",
+  chudomarket: "Чудо Маркет", epicentr: "Епіцентр", ideal: "Ideal", onde: "Onde", grono: "Grono",
+  winetime: "WineTime", okwine: "OKWINE", alcohub: "AlcoHub",
+};
+
+const KINDS = [
+  ["", "усі"], ["classic", "класичний"], ["mango", "манго"], ["watermelon", "кавун"],
+  ["duo", "Duo 60г"], ["king", "King 60г"],
+];
+
+// City centres used when the user picks a city instead of sharing their location.
+const CITIES = {
+  "Київ": [50.4501, 30.5234], "Львів": [49.8397, 24.0297], "Одеса": [46.4825, 30.7233],
+  "Дніпро": [48.4647, 35.0462], "Харків": [49.9935, 36.2304], "Запоріжжя": [47.8388, 35.1396],
+  "Вінниця": [49.2331, 28.4682], "Житомир": [50.2547, 28.6587], "Полтава": [49.5883, 34.5514],
+  "Чернігів": [51.4982, 31.2893], "Черкаси": [49.4444, 32.0598], "Суми": [50.9077, 34.7981],
+  "Рівне": [50.6199, 26.2516], "Луцьк": [50.7472, 25.3254], "Тернопіль": [49.5535, 25.5948],
+  "Івано-Франківськ": [48.9226, 24.7111], "Чернівці": [48.2915, 25.9403], "Ужгород": [48.6208, 22.2879],
+  "Хмельницький": [49.4229, 26.9871], "Кропивницький": [48.5079, 32.2623], "Миколаїв": [46.9750, 31.9946],
+  "Херсон": [46.6354, 32.6169], "Кривий Ріг": [47.9105, 33.3918], "Біла Церква": [49.7968, 30.1311],
+  "Бровари": [50.5110, 30.7909], "Ірпінь": [50.5218, 30.2506], "Бориспіль": [50.3527, 30.9550],
+};
+
+const FLAG_TEXT = {
+  suspicious_discount: "Дуже велика знижка: перевірте ціну на сайті перед поїздкою",
+  inflated_old_price: "Сумнівна знижка: «стара» ціна вища за звичайну ціну в інших мережах",
+  cheaper_than_market: "Дешевше за звичайну ціну в інших мережах, хоча акцію не заявлено",
+  bad_promo_date: "Не вдалося прочитати дату закінчення акції",
+};
+
+const PAGE = 40;
+const $ = (id) => document.getElementById(id);
+const state = {
+  data: null, here: null, hereLabel: "", kind: "", shown: PAGE,
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+const money = (v) => v.toFixed(2).replace(".", ",") + " грн";
+
+function ago(iso) {
+  if (!iso) return "невідомо";
+  const min = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (min < 2) return "щойно";
+  if (min < 60) return `${min} хв тому`;
+  const h = Math.round(min / 60);
+  if (h < 48) return `${h} год тому`;
+  return `${Math.round(h / 24)} дн тому`;
+}
+const dateUa = (iso) => new Date(iso).toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit" });
+
+function km(a, b) {
+  const R = 6371, rad = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * rad, dLng = (b[1] - a[1]) * rad;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+function setHere(coords, label) {
+  state.here = coords;
+  state.hereLabel = label;
+  state.shown = PAGE;
+  localStorage.setItem("here", JSON.stringify({ coords, label }));
+  render();
+}
+
+function renderFreshness() {
+  const d = state.data;
+  const names = { silpo: "Сільпо", zakaz: "zakaz.ua", atb: "АТБ" };
+  const parts = Object.entries(d.sources).map(([k, s]) =>
+    `${names[k] || k}: ${s.ok ? "оновлено" : "не відповів, дані від " + ago(s.checked_at)}`);
+  $("fresh").textContent = `Перевірка: ${ago(d.generated_at)}. ${parts.join(" · ")}`;
+  const hours = (Date.now() - new Date(d.generated_at)) / 3.6e6;
+  const warn = [];
+  if (hours > 8) warn.push(`Дані не оновлювалися ${Math.round(hours)} год. Ціни могли змінитися.`);
+  if (Object.values(d.sources).some((s) => !s.ok)) warn.push("Частина джерел не відповіла: їхні ціни показано з позначкою «не підтверджено».");
+  $("warn").hidden = !warn.length;
+  $("warn").textContent = warn.join(" ");
+}
+
+function filtered() {
+  const { data, here, kind } = state;
+  const onlyDeals = $("onlyDeals").checked, showOut = $("showOut").checked;
+  const radius = Number($("radius").value);
+  const byStore = new Map();
+  for (const o of data.offers) {
+    if (o.status === "invalid") continue;
+    if (kind && !o.kind.startsWith(kind + "-")) continue;
+    if (o.status === "out_of_stock" && !showOut) continue;
+    if (onlyDeals && !(o.discount > 0 || o.flags.includes("cheaper_than_market"))) continue;
+    const st = data.stores[o.store];
+    if (!st) continue;
+    let dist = null;
+    if (here && st.lat != null) {
+      dist = km(here, [st.lat, st.lng]);
+      if (radius && dist > radius) continue;
+    }
+    // Online-only prices (no address) are shown only without a location filter or as a fallback.
+    if (here && st.lat == null && radius) continue;
+    if (!byStore.has(o.store)) byStore.set(o.store, { id: o.store, st, dist, items: [] });
+    byStore.get(o.store).items.push(o);
+  }
+  const groups = [...byStore.values()];
+  for (const g of groups) {
+    g.items.sort((a, b) => (a.status === "out_of_stock") - (b.status === "out_of_stock") || a.price - b.price);
+    const live = g.items.filter((o) => o.status !== "out_of_stock");
+    g.best = Math.min(...(live.length ? live : g.items).map((o) => o.price));
+    g.disc = Math.max(...g.items.map((o) => o.discount));
+  }
+  const sort = $("sort").value;
+  const cmp = {
+    near: (a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9) || b.disc - a.disc,
+    cheap: (a, b) => a.best - b.best || (a.dist ?? 1e9) - (b.dist ?? 1e9),
+    disc: (a, b) => b.disc - a.disc || a.best - b.best,
+  }[sort === "near" && !here ? "disc" : sort];
+  return groups.sort(cmp);
+}
+
+function itemHtml(o) {
+  const cls = ["item", o.discount > 0 ? "deal" : "", o.status === "out_of_stock" ? "out" : ""].join(" ");
+  const meta = [];
+  if (o.status === "out_of_stock") meta.push(`<span class="no">немає в наявності</span>`);
+  else if (o.stock != null) meta.push(`<span class="ok">в наявності: ${esc(o.stock)} шт</span>`);
+  else meta.push(`<span class="ok">в наявності</span>`);
+  if (o.promo_until) meta.push(`акція до ${dateUa(o.promo_until)}`);
+  if (!o.old_price && o.market_price && o.price < o.market_price) meta.push(`звичайна ціна в мережах ≈ ${money(o.market_price)}`);
+  meta.push(o.stale ? `<span class="no">не підтверджено, дані від ${ago(o.checked_at)}</span>` : `перевірено ${ago(o.checked_at)}`);
+  if (o.price_since && o.price_since !== o.first_seen) meta.push(`ціна діє з ${dateUa(o.price_since)}`);
+  const flags = o.flags.filter((f) => FLAG_TEXT[f]).map((f) => `<div class="flag">${FLAG_TEXT[f]}</div>`).join("");
+  return `<div class="${cls}">
+    <div class="item-top">
+      <div class="title">${o.url ? `<a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(o.title)}</a>` : esc(o.title)}</div>
+      <div class="price"><span class="now">${money(o.price)}</span>${o.old_price ? `<span><span class="old">${money(o.old_price)}</span><span class="pct">−${o.discount}%</span></span>` : ""}</div>
+    </div>
+    <div class="meta">${meta.join("<span>·</span>")}</div>${flags}
+  </div>`;
+}
+
+function render() {
+  if (!state.data) return;
+  const groups = filtered();
+  const items = groups.reduce((n, g) => n + g.items.length, 0);
+  $("loc").textContent = state.here ? `Шукаємо біля: ${state.hereLabel}` : "Місце не вибрано: показано всю Україну.";
+  $("summary").textContent = groups.length
+    ? `Знайдено ${items} пропозицій у ${groups.length} магазинах.`
+    : "";
+  const html = groups.slice(0, state.shown).map((g) => {
+    const st = g.st;
+    const route = st.lat != null ? `<a href="https://www.google.com/maps/search/?api=1&query=${st.lat},${st.lng}" target="_blank" rel="noopener">на карті</a>` : "";
+    return `<article class="store">
+      <div class="store-head">
+        <div><span class="chain">${esc(CHAINS[st.chain] || st.name)}</span>
+          <div class="addr">${esc([st.city, st.address].filter(Boolean).join(", ") || st.name)}</div></div>
+        <div>${g.dist != null ? `<span class="dist">${g.dist < 1 ? Math.round(g.dist * 1000) + " м" : g.dist.toFixed(1).replace(".", ",") + " км"}</span> ` : ""}${route}</div>
+      </div>
+      ${g.items.map(itemHtml).join("")}
+    </article>`;
+  }).join("");
+  $("list").innerHTML = html || `<p class="empty">Нічого не знайдено. Спробуйте збільшити радіус або вимкнути «тільки знижки».</p>`;
+  $("more").hidden = groups.length <= state.shown;
+}
+
+function initControls() {
+  $("kinds").innerHTML = KINDS.map(([k, label]) =>
+    `<button type="button" class="kind" data-kind="${k}" aria-pressed="${k === state.kind}">${label}</button>`).join("");
+  $("kinds").addEventListener("click", (e) => {
+    const b = e.target.closest(".kind");
+    if (!b) return;
+    state.kind = b.dataset.kind;
+    state.shown = PAGE;
+    document.querySelectorAll(".kind").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    render();
+  });
+  $("city").innerHTML += Object.keys(CITIES).map((c) => `<option>${c}</option>`).join("");
+  $("city").addEventListener("change", (e) => {
+    const c = e.target.value;
+    if (!c) { state.here = null; localStorage.removeItem("here"); state.shown = PAGE; render(); return; }
+    if ($("radius").value === "2") $("radius").value = "10";
+    setHere(CITIES[c], c);
+  });
+  $("geo").addEventListener("click", () => {
+    if (!navigator.geolocation) { $("loc").textContent = "Браузер не підтримує визначення місця. Виберіть місто."; return; }
+    $("loc").textContent = "Визначаємо місце…";
+    navigator.geolocation.getCurrentPosition(
+      (p) => { $("city").value = ""; setHere([p.coords.latitude, p.coords.longitude], "вашим місцем"); },
+      () => { $("loc").textContent = "Не вдалося визначити місце. Дозвольте доступ до геолокації або виберіть місто."; },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 });
+  });
+  for (const id of ["radius", "onlyDeals", "showOut", "sort"]) {
+    $(id).addEventListener("change", () => { state.shown = PAGE; render(); });
+  }
+  $("more").addEventListener("click", () => { state.shown += PAGE; render(); });
+
+  const urlCity = new URLSearchParams(location.search).get("city");
+  const saved = CITIES[urlCity] ? { coords: CITIES[urlCity], label: urlCity }
+    : JSON.parse(localStorage.getItem("here") || "null");
+  if (saved) {
+    state.here = saved.coords;
+    state.hereLabel = saved.label;
+    if (CITIES[saved.label]) $("city").value = saved.label;
+  }
+}
+
+async function load() {
+  initControls();
+  try {
+    const r = await fetch("data/offers.json", { cache: "no-cache" });
+    if (!r.ok) throw new Error(r.status);
+    state.data = await r.json();
+  } catch (e) {
+    $("fresh").textContent = "Не вдалося завантажити дані. Спробуйте оновити сторінку пізніше.";
+    return;
+  }
+  renderFreshness();
+  render();
+  setInterval(renderFreshness, 60000);
+}
+
+load();

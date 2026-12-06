@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Батончики Nuts зі знижкою</title>
+<meta name="description" content="Де в Україні зараз дешевше купити батончики Nuts: знижки в мережах, наявність у магазинах поруч, перевірка актуальності.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Батончики Nuts зі знижкою</h1>
+  <p class="fresh" id="fresh">Завантаження даних…</p>
+  <div class="warn" id="warn" hidden></div>
+</header>
+
+<section class="controls" aria-label="Фільтри">
+  <div class="row">
+    <button type="button" id="geo">Магазини поруч зі мною</button>
+    <label>або місто
+      <select id="city"><option value="">— вся Україна —</option></select>
+    </label>
+    <label>радіус
+      <select id="radius">
+        <option value="2">2 км</option>
+        <option value="5" selected>5 км</option>
+        <option value="10">10 км</option>
+        <option value="25">25 км</option>
+        <option value="0">без обмежень</option>
+      </select>
+    </label>
+  </div>
+  <div class="row" id="kinds" role="group" aria-label="Який батончик"></div>
+  <div class="row">
+    <label class="check"><input type="checkbox" id="onlyDeals" checked> тільки знижки</label>
+    <label class="check"><input type="checkbox" id="showOut"> показувати, де немає в наявності</label>
+    <label>сортувати
+      <select id="sort">
+        <option value="near">найближчі</option>
+        <option value="cheap">найдешевші</option>
+        <option value="disc">найбільша знижка</option>
+      </select>
+    </label>
+  </div>
+  <p class="loc" id="loc"></p>
+</section>
+
+<main>
+  <p class="summary" id="summary"></p>
+  <div id="list"></div>
+  <button type="button" id="more" hidden>Показати ще</button>
+</main>
+
+<details class="about">
+  <summary>Як ми перевіряємо ціни</summary>
+  <ul>
+    <li>Ціни, старі ціни, термін акції та наявність збираються автоматично кожні 3 години з сайтів мереж: Сільпо (кожен магазин окремо), платформа zakaz.ua (Novus, METRO, Auchan, Таврія В, MegaMarket, ЕКО маркет та інші) та АТБ (ціна на сайті мережі).</li>
+    <li>Кожна ціна має час останньої перевірки. Якщо джерело не відповіло, ми показуємо останні підтверджені дані з позначкою «не підтверджено» не довше 36 годин, далі вони зникають.</li>
+    <li>Акції з датою закінчення, що вже минула, приховуються.</li>
+    <li>Наявність перевіряється для кожного магазину окремо; у Сільпо видно кількість на залишку.</li>
+    <li>Стару ціну порівнюємо із звичайною ціною цього батончика в інших мережах. Якщо «стара» ціна помітно вища за ринкову, знижку позначено як сумнівну. Знижки понад 60% теж позначаються.</li>
+    <li>Ціни на сайті можуть відрізнятися від цін на полиці. Перед поїздкою відкрийте посилання на товар.</li>
+  </ul>
+  <p>Неофіційний сервіс, не пов'язаний із Nestlé чи торговими мережами. Nuts — торгова марка її власника.</p>
+</details>
+
+<script src="app.js"></script>
+</body>
+</html>
