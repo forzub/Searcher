@@ -207,7 +207,26 @@ def src_silpo():
                 }
     if errors and errors == len(branches):
         raise RuntimeError("all Silpo branch requests failed")
+    silpo_promo_dates(offers)
     return offers, store_out, {"stores_checked": len(branches) - errors, "store_errors": errors}
+
+
+def silpo_promo_dates(offers):
+    """The branch API has no promo end date, but the product page's schema.org data has
+    priceValidUntil. One page per discounted product; applied where the price matches."""
+    pages = {o["url"]: o["price"] for o in offers if o["old_price"]}
+    for url, price in pages.items():
+        try:
+            page = fetch(url, retries=1).decode("utf-8", "replace")
+        except Exception as e:  # noqa: BLE001
+            log("silpo promo date:", e)
+            continue
+        m = re.search(r'"price":"([\d.]+)","priceValidUntil":"(\d{4}-\d{2}-\d{2})"', page)
+        if not m:
+            continue
+        for o in offers:
+            if o["url"] == url and o["old_price"] and abs(o["price"] - float(m.group(1))) < 0.01:
+                o["promo_until"] = m.group(2)
 
 
 ATB_CARD_RE = re.compile(r'<article class="\s*catalog-item.*?</article>', re.S)
