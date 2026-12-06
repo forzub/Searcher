@@ -219,6 +219,7 @@ def src_atb(products):
     queries = sorted({q for p in products.values() for q in p["queries"]})
     seen = set()
     recognised = 0
+    page = ""
     for q in queries:
         page = fetch("https://www.atbmarket.com/sch?query=" + urllib.parse.quote(q)).decode("utf-8", "replace")
         # A search with no results has no product list; only fail if no page looks familiar.
@@ -248,7 +249,9 @@ def src_atb(products):
                     "url": urllib.parse.urljoin("https://www.atbmarket.com", url),
                 })
     if not recognised:
-        raise RuntimeError("ATB page layout not recognised")
+        title = re.search(r"<title>(.*?)</title>", page, re.S)
+        raise RuntimeError(f"ATB page layout not recognised ({len(page)} bytes, title: "
+                           f"{(title.group(1).strip() if title else '-')[:80]!r})")
     stores = {"atb:online": {"chain": "atb", "name": "АТБ (ціна на сайті)", "city": "", "address": "",
                              "lat": None, "lng": None}}
     return offers, stores, {"stores_checked": 1, "request_errors": 0}
