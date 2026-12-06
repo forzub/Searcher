@@ -212,21 +212,24 @@ def src_silpo():
 
 
 def silpo_promo_dates(offers):
-    """The branch API has no promo end date, but the product page's schema.org data has
-    priceValidUntil. One page per discounted product; applied where the price matches."""
-    pages = {o["url"]: o["price"] for o in offers if o["old_price"]}
-    for url, price in pages.items():
+    """The branch search has no promo end date; the product card of the API has it in
+    promotionsDetails[].stopAt. One request per discounted product. (silpo.ua pages
+    themselves answer 403 to GitHub's servers, the API does not.)"""
+    slugs = {o["url"].rsplit("/", 1)[-1] for o in offers if o["old_price"]}
+    for slug in slugs:
         try:
-            page = fetch(url, retries=1).decode("utf-8", "replace")
+            card = fetch_json("https://sf-ecom-api.silpo.ua/v1/uk/branches/"
+                              f"00000000-0000-0000-0000-000000000000/products/{slug}")
         except Exception as e:  # noqa: BLE001
             log("silpo promo date:", e)
             continue
-        m = re.search(r'"price":"([\d.]+)","priceValidUntil":"(\d{4}-\d{2}-\d{2})"', page)
-        if not m:
+        stops = [p.get("stopAt") for p in card.get("promotionsDetails") or [] if p.get("stopAt")]
+        if not stops:
             continue
+        until = min(stops)[:10]  # the earliest-ending promo, as a date (its last day)
         for o in offers:
-            if o["url"] == url and o["old_price"] and abs(o["price"] - float(m.group(1))) < 0.01:
-                o["promo_until"] = m.group(2)
+            if o["old_price"] and o["url"].endswith("/" + slug):
+                o["promo_until"] = until
 
 
 ATB_CARD_RE = re.compile(r'<article class="\s*catalog-item.*?</article>', re.S)
